@@ -1,0 +1,400 @@
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+from psycopg2.extras import RealDictCursor
+from connection import get_database_connection
+from dotenv import load_dotenv
+
+# Load environment variables from the .env file.
+
+# This is useful when database credentials or other settings are stored outside the code.
+
+load_dotenv()
+
+# Create the Flask application instance.
+
+# **name** tells Flask where to look for templates, static files, and other resources.
+
+api = Flask(__name__)
+
+# Enable Cross-Origin Resource Sharing (CORS).
+
+# This allows frontend applications running on different domains or ports
+
+# to communicate with this API without browser blocking issues.
+
+CORS(api)
+
+# ==========================================================
+
+# Helper Functions
+
+# ==========================================================
+
+def get_cursor():
+# Open a new database connection using the helper function from connection.py.
+# We keep this logic in one place so every route uses the same connection method.
+    postgres_conn = get_database_connection()
+
+
+# If the connection could not be created, raise an exception immediately.
+# This prevents the rest of the code from trying to use a broken connection.
+if not postgres_conn:
+    raise Exception("Database connection failed")
+
+# Create a cursor that returns rows as dictionaries instead of tuples.
+# This makes the JSON response easier to build because column names are preserved.
+cursor = postgres_conn.cursor(
+    cursor_factory=RealDictCursor
+)
+
+# Return both the connection and cursor so the route can use them
+# and later close them properly in the finally block.
+          return postgres_conn, cursor
+
+
+def validate_todo_data():
+# Read the JSON body sent by the client.
+# This is used for POST and PUT requests where we expect todo data.
+data = request.get_json()
+
+```
+# If the request body is missing or not valid JSON, return an error response.
+# The function returns a tuple so the route can stop early and send the error back.
+if not data:
+    return None, jsonify(
+        {"error": "Request body is required"}
+    ), 400
+
+# The title field is required because every todo should have a name.
+# Without a title, the todo would not be very useful.
+if not data.get("title"):
+    return None, jsonify(
+        {"error": "Title is required"}
+    ), 400
+
+# If validation passes, return the data and no error.
+return data, None, None
+```
+
+# ==========================================================
+
+# Health Check
+
+# ==========================================================
+
+@api.route('/health', methods=['GET'])
+def health():
+# This endpoint is used to check whether the API is running.
+# It is commonly used by load balancers, Docker, and Kubernetes health checks.
+return jsonify({
+"status": "healthy"
+}), 200
+
+# ==========================================================
+
+# Get All Todos
+
+# ==========================================================
+
+@api.route('/api/v1/todos', methods=['GET'])
+def get_todos():
+# Initialize variables before the try block so they exist in the finally block.
+# This helps us safely close the cursor and connection even if an error happens early.
+postgres_conn = None
+cursor = None
+
+```
+try:
+    # Get a fresh database connection and cursor for this request.
+    postgres_conn, cursor = get_cursor()
+
+    # Query all todos from the database.
+    # ORDER BY id keeps the results in a predictable order.
+    cursor.execute("""
+        SELECT *
+        FROM todos
+        ORDER BY id
+    """)
+
+    # fetchall() returns every row from the query result.
+    todos = cursor.fetchall()
+
+    # Convert the list of todo dictionaries into JSON and return it to the client.
+    return jsonify(todos), 200
+
+except Exception as e:
+    # Log the error on the server so it can be debugged later.
+    api.logger.error(e)
+
+    # Return a generic error response to the client.
+    return jsonify({"error": str(e)}), 500
+
+finally:
+    # Always close the cursor if it was created.
+    # This releases database resources properly.
+    if cursor:
+        cursor.close()
+
+    # Always close the connection if it was created.
+    # Closing the connection is important to avoid connection leaks.
+    if postgres_conn:
+        postgres_conn.close()
+```
+
+# ==========================================================
+
+# Get Single Todo
+
+# ==========================================================
+
+@api.route('/api/v1/todos/int:id', methods=['GET'])
+def get_todo(id):
+# Initialize connection variables so they can be closed in finally.
+postgres_conn = None
+cursor = None
+
+```
+try:
+    # Open the database connection and cursor.
+    postgres_conn, cursor = get_cursor()
+
+    # Use a parameterized query to safely look up one todo by its ID.
+    # Parameterized queries help prevent SQL injection.
+    cursor.execute("""
+        SELECT *
+        FROM todos
+        WHERE id = %s
+    """, (id,))
+
+    # fetchone() returns a single row or None if no row matches.
+    todo = cursor.fetchone()
+
+    # If no todo was found, return a 404 response.
+    if not todo:
+        return jsonify({
+            "error": "Todo not found"
+        }), 404
+
+    # Return the todo as JSON if it exists.
+    return jsonify(todo), 200
+
+except Exception as e:
+    # Log the error for debugging and return a server error response.
+    api.logger.error(e)
+    return jsonify({"error": str(e)}), 500
+
+finally:
+    # Close the cursor if it exists.
+    if cursor:
+        cursor.close()
+
+    # Close the database connection if it exists.
+    if postgres_conn:
+        postgres_conn.close()
+```
+
+# ==========================================================
+
+# Create Todo
+
+# ==========================================================
+
+@api.route('/api/v1/todos', methods=['POST'])
+def create_todo():
+# Initialize connection variables before entering the try block.
+postgres_conn = None
+cursor = None
+
+```
+try:
+    # Validate the incoming request body before touching the database.
+    # This ensures required fields are present and the body is valid JSON.
+    data, error_response, status_code = validate_todo_data()
+
+    # If validation failed, return the error response immediately.
+    if error_response:
+        return error_response, status_code
+
+    # Open the database connection and cursor only after validation passes.
+    postgres_conn, cursor = get_cursor()
+
+    # Insert the new todo into the database.
+    # title is required, while description is optional.
+    # RETURNING * gives us the full inserted row back immediately.
+    cursor.execute("""
+        INSERT INTO todos (title, description)
+        VALUES (%s, %s)
+        RETURNING *
+    """, (
+        data["title"],
+        data.get("description")
+    ))
+
+    # fetchone() gets the newly inserted row from the RETURNING clause.
+    new_todo = cursor.fetchone()
+
+    # Save the new record permanently in the database.
+    postgres_conn.commit()
+
+    # Return the created todo with a 201 Created status code.
+    return jsonify(new_todo), 201
+
+except Exception as e:
+    # Log any unexpected error and return a 500 response.
+    api.logger.error(e)
+    return jsonify({"error": str(e)}), 500
+
+finally:
+    # Close the cursor if it was opened.
+    if cursor:
+        cursor.close()
+
+    # Close the connection if it was opened.
+    if postgres_conn:
+        postgres_conn.close()
+```
+
+# ==========================================================
+
+# Update Todo
+
+# ==========================================================
+
+@api.route('/api/v1/todos/int:id', methods=['PUT'])
+def update_todo(id):
+# Initialize connection variables so cleanup can happen safely later.
+postgres_conn = None
+cursor = None
+
+```
+try:
+    # Validate the request body before updating the database.
+    # This ensures the client sends the required fields.
+    data, error_response, status_code = validate_todo_data()
+
+    # Stop immediately if validation failed.
+    if error_response:
+        return error_response, status_code
+
+    # Open the database connection and cursor.
+    postgres_conn, cursor = get_cursor()
+
+    # Update the todo with the given ID.
+    # The WHERE clause ensures only the matching row is changed.
+    # RETURNING * gives us the updated row back.
+    cursor.execute("""
+        UPDATE todos
+        SET title = %s,
+            description = %s
+        WHERE id = %s
+        RETURNING *
+    """, (
+        data["title"],
+        data.get("description"),
+        id
+    ))
+
+    # fetchone() returns the updated row if the todo existed.
+    updated_todo = cursor.fetchone()
+
+    # If no row was returned, the todo ID does not exist.
+    if not updated_todo:
+        return jsonify({
+            "error": "Todo not found"
+        }), 404
+
+    # Commit the update so the change is saved in the database.
+    postgres_conn.commit()
+
+    # Return the updated todo to the client.
+    return jsonify(updated_todo), 200
+
+except Exception as e:
+    # Log the error and return a server error response.
+    api.logger.error(e)
+    return jsonify({"error": str(e)}), 500
+
+finally:
+    # Close the cursor if it was created.
+    if cursor:
+        cursor.close()
+
+    # Close the database connection if it was created.
+    if postgres_conn:
+        postgres_conn.close()
+```
+
+# ==========================================================
+
+# Delete Todo
+
+# ==========================================================
+
+@api.route('/api/v1/todos/int:id', methods=['DELETE'])
+def delete_todo(id):
+# Initialize connection variables before the try block.
+postgres_conn = None
+cursor = None
+
+```
+try:
+    # Open the database connection and cursor.
+    postgres_conn, cursor = get_cursor()
+
+    # Delete the todo with the matching ID.
+    # RETURNING * lets us confirm which row was deleted.
+    cursor.execute("""
+        DELETE FROM todos
+        WHERE id = %s
+        RETURNING *
+    """, (id,))
+
+    # fetchone() returns the deleted row if it existed.
+    deleted_todo = cursor.fetchone()
+
+    # If nothing was returned, the todo was not found.
+    if not deleted_todo:
+        return jsonify({
+            "error": "Todo not found"
+        }), 404
+
+    # Commit the deletion so it is permanently removed from the database.
+    postgres_conn.commit()
+
+    # Return a success message along with the deleted todo data.
+    return jsonify({
+        "message": "Todo deleted successfully",
+        "todo": deleted_todo
+    }), 200
+
+except Exception as e:
+    # Log the error and return a 500 response.
+    api.logger.error(e)
+    return jsonify({"error": str(e)}), 500
+
+finally:
+    # Close the cursor if it exists.
+    if cursor:
+        cursor.close()
+
+    # Close the database connection if it exists.
+    if postgres_conn:
+        postgres_conn.close()
+```
+
+# ==========================================================
+
+# Application Entry Point
+
+# ==========================================================
+
+if **name** == '**main**':
+# Start the Flask development server.
+# debug=True enables automatic reload and detailed error pages during development.
+# host='0.0.0.0' makes the app accessible from outside the container or local machine.
+# port=5000 sets the port where the API will listen for requests.
+api.run(
+debug=True,
+host='0.0.0.0',
+port=5000
+)
