@@ -1,5 +1,5 @@
 let isEditMode = false;
-const API_URL = 'http://localhost:8000/api/v1/todos';
+const API_URL = '/api/v1/todos';
 document.addEventListener("DOMContentLoaded", () => {
 
     loadTodos();
