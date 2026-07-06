@@ -3,25 +3,60 @@ services:
   proxy:
     image: nginx:alpine
     container_name: proxy
+
     ports:
       - "80:80"
+
     volumes:
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+
+    restart: unless-stopped
+
     depends_on:
       - frontend
       - flask-api
 
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+    networks:
+      - frontend-network
+
+    mem_limit: 128m
+    cpus: 0.25
+
+    logging:
+      driver: local
+
   frontend:
-    build: ./frontend/
+    build: ./frontend
     container_name: frontend
 
-    restart: always
+    restart: unless-stopped
 
     expose:
       - "80"
+
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+    networks:
+      - frontend-network
+
+    mem_limit: 128m
+    cpus: 0.25
+
+    logging:
+      driver: local
+
   db:
     image: postgres:16
-
     container_name: postgres-db
 
     restart: always
@@ -38,15 +73,33 @@ services:
       - postgres_data:/var/lib/postgresql/data
       - ./db_script:/docker-entrypoint-initdb.d
 
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tododb"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+    networks:
+      - backend-network
+
+    mem_limit: 1g
+    cpus: 1
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
   flask-api:
     build: ./backend
-    env_file:
-      - .env
+
     container_name: flask-api
 
+    env_file:
+      - .env
 
-
-    restart: always
+    restart: on-failure:5
 
     expose:
       - "8000"
@@ -58,9 +111,32 @@ services:
       DB_HOST: db
       DB_PORT: 5432
 
-
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+    networks:
+      - frontend-network
+      - backend-network
+
+    mem_limit: 512m
+    cpus: 1
+
+    logging:
+      driver: local
 
 volumes:
   postgres_data:
+
+networks:
+  frontend-network:
+    driver: bridge
+
+  backend-network:
+    driver: bridge
