@@ -4,6 +4,8 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from connection import get_database_connection
 
+from prometheus_client import Counter, generate_latest, CONTENT_TYPE_LATEST
+
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -182,6 +184,29 @@ def health():
 
     return jsonify({"status": "healthy"}), 200
 
+
+###############------------------------------############
+#  REQUEST count for prometheus
+###############------------------------------############
+
+REQUEST_COUNT = Counter(
+    "http_requests_total",
+    "Total HTTP Requests"
+)
+
+###############------------------------------############
+#  prometheus metrics endpoint
+###############------------------------------############
+
+@api.route("/api/metrics")
+def metrics():
+    return generate_latest(), 200, {
+        "Content-Type": CONTENT_TYPE_LATEST
+    }
+
+@api.before_request
+def before_request():
+    REQUEST_COUNT.inc()
 
 
 ###############------------------------------############

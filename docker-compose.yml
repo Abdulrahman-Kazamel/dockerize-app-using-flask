@@ -10,7 +10,7 @@ services:
     volumes:
       - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
 
-    restart: unless-stopped
+    restart: unless-stopped  
 
     depends_on:
       - frontend
@@ -24,6 +24,7 @@ services:
 
     networks:
       - frontend-network
+
 
     mem_limit: 128m
     cpus: 0.25
@@ -48,6 +49,7 @@ services:
 
     networks:
       - frontend-network
+
 
     mem_limit: 128m
     cpus: 0.25
@@ -81,6 +83,7 @@ services:
 
     networks:
       - backend-network
+      - monitoring
 
     mem_limit: 1g
     cpus: 1
@@ -91,6 +94,18 @@ services:
         max-size: "10m"
         max-file: "5"
 
+  postgres_exporter:
+    image: prometheuscommunity/postgres-exporter
+    container_name: postgres_exporter
+    ports:
+      - "9187:9187"
+    networks:
+      - monitoring
+    environment:
+      DATA_SOURCE_NAME: "postgresql://postgres:P%40ssw0rd@db:5432/tododb?sslmode=disable"
+    depends_on:
+      db:
+        condition: service_healthy
   flask-api:
     build: ./backend
 
@@ -124,6 +139,7 @@ services:
     networks:
       - frontend-network
       - backend-network
+      - monitoring
 
     mem_limit: 512m
     cpus: 1
@@ -140,3 +156,7 @@ networks:
 
   backend-network:
     driver: bridge
+
+  monitoring:
+    external: true
+      
